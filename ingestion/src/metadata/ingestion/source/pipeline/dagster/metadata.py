@@ -8,9 +8,17 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
+
 """
-Dagster source to extract metadata from OM UI
+Dagster source to extract metadata from OM UI.
+
+Key changes:
+- Fetch repositories using a light query.
+- Apply repository-level filtering BEFORE fetching pipelines/jobs.
+- Fetch pipelines per repository (smaller payload) with retries.
+- Avoid crashing on transient failures / partial repo failures.
 """
+
 import traceback
 from typing import Dict, Iterable, List, Optional
 
@@ -77,8 +85,7 @@ DAGSTER_TAG_CATEGORY = "DagsterTags"
 
 class DagsterSource(PipelineServiceSource):
     """
-    Implements the necessary methods ot extract
-    Pipeline metadata from Dagster's metadata db
+    Implements the necessary methods to extract Pipeline metadata from Dagster.
     """
 
     @classmethod
@@ -92,6 +99,37 @@ class DagsterSource(PipelineServiceSource):
                 f"Expected DagsterConnection, but got {connection}"
             )
         return cls(config, metadata)
+
+    # ---------------------------
+    # Helpers for new repo filter
+    # ---------------------------
+
+    def _get_repository_filter_pattern(self):
+        """
+        Backward compatible access to a new optional config field.
+        If not provided, returns None and we won't filter repos.
+        """
+        # Some OM versions store source_config under different shapes.
+        # We keep this permissive.
+        cfg = getattr(self, "source_config", None)
+        if not cfg:
+            return None
+        return getattr(cfg, "repositoryFilterPattern", None)
+
+    def _repo_filtered_out(self, repo_name: str) -> bool:
+        """
+        True if repositoryFilterPattern excludes this repo.
+        Uses filter_by_pipeline helper for consistent pattern matching.
+        """
+        pattern = self._get_repository_filter_pattern()
+        if not pattern:
+            return False
+        # filter_by_pipeline returns True when "filtered out"
+        return filter_by_pipeline(pattern, repo_name)
+
+    # ---------------------------
+    # Original task extraction
+    # ---------------------------
 
     def _get_downstream_tasks(self, job: SolidHandle) -> Optional[List[str]]:
         """Method to get downstream tasks"""
@@ -135,7 +173,6 @@ class DagsterSource(PipelineServiceSource):
         self, pipeline_details: DagsterPipeline
     ) -> Iterable[Either[CreatePipelineRequest]]:
         """Convert a DAG into a Pipeline Entity"""
-
         try:
             pipeline_request = CreatePipelineRequest(
                 name=EntityName(pipeline_details.id.replace(":", "")),
@@ -359,28 +396,61 @@ class DagsterSource(PipelineServiceSource):
                 )
             )
 
+    # ---------------------------
+    # New: safe pipeline listing
+    # ---------------------------
+
     def get_pipelines_list(self) -> Iterable[DagsterPipeline]:
-        """Get List of all pipelines"""
+        """
+        Get List of all pipelines using:
+        - repositories list (light query)
+        - repository-level filtering (optional)
+        - per-repository pipelines query (small payload, retry)
+        """
         try:
-            results = self.client.get_run_list()
-            for result in results:
-                for job in result.pipelines or []:
+            repos = self.client.get_repositories()
+            if not repos:
+                logger.error("Dagster returned no repositories (repo listing failed or empty).")
+                raise WorkflowFatalError("Unable to get pipeline list: repositories query failed")
+
+            for repo in repos:
+                repo_name = repo.name
+                repo_location = repo.location.name if repo.location else None
+
+                # Repo-level filtering happens BEFORE expensive per-repo pipelines query
+                if self._repo_filtered_out(repo_name):
+                    self.status.filter(repo_name, "Repository Filtered Out")
+                    continue
+
+                # Put repo context for downstream task/status/lineage calls
+                self.context.get().repository_name = repo_name
+                self.context.get().repository_location = repo_location
+
+                pipelines = self.client.get_pipelines_for_repo(
+                    repository_name=repo_name,
+                    repository_location=repo_location,
+                )
+
+                if not pipelines:
+                    logger.warning(f"No pipelines fetched for {repo_name}@{repo_location} (skipping)")
+                    continue
+
+                for job in pipelines:
                     if filter_by_pipeline(
                         self.source_config.pipelineFilterPattern,
                         job.name,
                     ):
-                        self.status.filter(
-                            job.name,
-                            "Pipeline Filtered Out",
-                        )
+                        self.status.filter(job.name, "Pipeline Filtered Out")
                         continue
-                    self.context.get().repository_location = result.location.name
-                    self.context.get().repository_name = result.name
+
                     yield job
+
+        except WorkflowFatalError:
+            raise
         except Exception as exc:
             logger.debug(traceback.format_exc())
             logger.error(
-                f"Unable to get pipelines list\n"
+                "Unable to get pipelines list\n"
                 f"Please check if dagster is running correctly and is in good state: {exc}"
             )
             raise WorkflowFatalError("Unable to get pipeline list")
@@ -407,10 +477,13 @@ class DagsterSource(PipelineServiceSource):
             logger.warning(f"Error to get pipeline url: {exc}")
         return None
 
+    # ---------------------------
+    # Asset resolution helpers (unchanged)
+    # ---------------------------
+
     def _is_asset_in_pipeline(
         self, asset: DagsterAssetNode, pipeline_name: str
     ) -> bool:
-        """Check if asset is associated with the given pipeline/job"""
         if not asset.jobs:
             return False
         return any(job.name == pipeline_name for job in asset.jobs)
@@ -418,12 +491,6 @@ class DagsterSource(PipelineServiceSource):
     def _resolve_asset_to_table(
         self, asset: DagsterAssetNode, db_services: List[str]
     ) -> TableResolutionResult:
-        """
-        Resolve Dagster asset to OpenMetadata Table entity.
-        Tries multiple strategies to parse asset key into database/schema/table.
-
-        Returns: TableResolutionResult with table_fqn and table_entity (or None if not found)
-        """
         asset_key_str = asset.assetKey.to_string()
 
         parts = asset.assetKey.path
@@ -472,9 +539,6 @@ class DagsterSource(PipelineServiceSource):
     def _parse_asset_from_materialization(
         self, asset: DagsterAssetNode
     ) -> Optional[Dict[str, str]]:
-        """
-        Extract table info from asset materialization metadata.
-        """
         if not asset.assetMaterializations:
             return None
 

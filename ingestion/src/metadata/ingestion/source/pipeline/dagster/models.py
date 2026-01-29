@@ -19,8 +19,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from metadata.generated.schema.entity.data.table import Table
 
-# Models for get_task_runs
-
+# ---------------------------
+# Runs / step stats models
+# ---------------------------
 
 class RunStepStats(BaseModel):
     runId: str
@@ -48,7 +49,10 @@ class PipelineOrErrorModel(BaseModel):
     pipelineOrError: DagsterPipeline
 
 
-# Models for get_run_list
+# ---------------------------
+# Repository listing models
+# ---------------------------
+
 class DagsterLocation(BaseModel):
     id: str
     name: str
@@ -58,18 +62,21 @@ class Node(BaseModel):
     id: str
     name: str
     location: Optional[DagsterLocation] = None
-    pipelines: List[DagsterPipeline]
 
 
 class RepositoryConnection(BaseModel):
     nodes: List[Node]
 
 
-class RepositoriesOrErrorModel(BaseModel):
-    repositoriesOrError: RepositoryConnection
+class PythonError(BaseModel):
+    message: Optional[str] = None
+    stack: Optional[List[str]] = None
 
 
-# Models for get_jobs
+# ---------------------------
+# Jobs (graph) models
+# ---------------------------
+
 class SolidName(BaseModel):
     name: str
 
@@ -103,11 +110,14 @@ class GraphOrErrorModel(BaseModel):
     graphOrError: GraphOrError
 
 
+# ---------------------------
+# Assets models
+# ---------------------------
+
 class AssetKey(BaseModel):
     path: List[str]
 
     def to_string(self) -> str:
-        """Convert asset key path to dot-separated string"""
         return ".".join(self.path)
 
 
@@ -158,11 +168,17 @@ class AssetRepository(BaseModel):
     id: Optional[str] = None
     name: Optional[str] = None
     assetNodes: Optional[List[DagsterAssetNode]] = None
+    message: Optional[str] = None
+    stack: Optional[List[str]] = None
 
 
 class AssetsQueryResponse(BaseModel):
     repositoryOrError: AssetRepository
 
+
+# ---------------------------
+# Lineage resolution helper
+# ---------------------------
 
 class TableResolutionResult(BaseModel):
     """Result of resolving a Dagster asset to an OpenMetadata table"""
@@ -172,5 +188,4 @@ class TableResolutionResult(BaseModel):
 
     @property
     def is_resolved(self) -> bool:
-        """Check if the asset was successfully resolved to a table"""
         return self.table_entity is not None

@@ -10,11 +10,16 @@
 #  limitations under the License.
 
 """
-GraphQL queries used during ingestion
+GraphQL queries used during ingestion.
+
+Key change:
+- Avoid the heavy query that returns ALL repos + ALL pipelines in one payload.
+- Fetch repositories lightly, then fetch pipelines per repository.
 """
 
-DAGSTER_PIPELINE_DETAILS_GRAPHQL = """
-query PipelineRuns {
+# Lightweight repository listing (no pipelines)
+DAGSTER_REPO_LIST_QUERY = """
+query RepoList {
   repositoriesOrError {
     __typename
     ... on RepositoryConnection {
@@ -25,17 +30,39 @@ query PipelineRuns {
           id
           name
         }
-        pipelines {
-          id
-          name
-          description
-        }
       }
+    }
+    ... on PythonError {
+      message
+      stack
     }
   }
 }
 """
 
+# Targeted per-repository pipelines list
+REPO_PIPELINES_QUERY = """
+query RepoPipelines($repositorySelector: RepositorySelector!) {
+  repositoryOrError(repositorySelector: $repositorySelector) {
+    __typename
+    ... on Repository {
+      id
+      name
+      pipelines {
+        id
+        name
+        description
+      }
+    }
+    ... on PythonError {
+      message
+      stack
+    }
+  }
+}
+"""
+
+# Existing queries (kept as-is)
 GRAPHQL_RUNS_QUERY = """
 query SidebarOpGraphsQuery($selector: PipelineSelector!, $handleID: String!) {
   pipelineOrError(params: $selector) {
