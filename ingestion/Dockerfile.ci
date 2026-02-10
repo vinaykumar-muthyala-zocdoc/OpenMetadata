@@ -85,7 +85,7 @@ ENV PIP_NO_CACHE_DIR=1
 # Make pip silent
 ENV PIP_QUIET=1
 
-RUN pip install --upgrade pip
+RUN python -m pip install --no-cache-dir -U "pip==24.3.1"
 
 # Install FAB provider for Airflow 3.x Flask Blueprint compatibility
 RUN pip install "apache-airflow-providers-fab>=1.0.0" --constraint "/home/airflow/airflow-constraints-3.1.5.txt" || true
@@ -98,7 +98,8 @@ WORKDIR /home/airflow/ingestion
 
 # Argument to provide for Ingestion Dependencies to install. Defaults to all
 ARG INGESTION_DEPENDENCY="all"
-RUN pip install ".[${INGESTION_DEPENDENCY}]"
+RUN pip install --no-cache-dir "poetry-core>=1.0.0"
+RUN pip install --no-build-isolation ".[${INGESTION_DEPENDENCY}]"
 
 # Temporary workaround for https://github.com/open-metadata/OpenMetadata/issues/9593
 RUN [ $(uname -m) = "x86_64" ] \
