@@ -159,6 +159,19 @@ query AssetsQuery($repositorySelector: RepositorySelector!) {
             }
           }
         }
+        metadataEntries {
+          __typename
+          label
+          ... on TextMetadataEntry {
+            text
+          }
+          ... on PathMetadataEntry {
+            path
+          }
+          ... on JsonMetadataEntry {
+            jsonString
+          }
+        }
         assetMaterializations(limit: 1) {
           runId
           timestamp

@@ -157,6 +157,7 @@ class DagsterAssetNode(BaseModel):
     computeKind: Optional[str] = None
     opNames: Optional[List[str]] = None
     dependencies: Optional[List[AssetDependency]] = None
+    metadataEntries: Optional[List[MetadataEntry]] = None
     assetMaterializations: Optional[List[AssetMaterialization]] = None
     jobs: Optional[List[JobReference]] = None
 
